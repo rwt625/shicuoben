@@ -1,0 +1,17 @@
+{
+  "name": "shicuoben",
+  "version": "1.0.0",
+  "description": "拾错本 - 智能错题整理与 A4 自动出卷 Android App",
+  "private": true,
+  "scripts": {
+    "cap:add": "cap add android",
+    "cap:sync": "cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/core": "^6.2.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.0"
+  }
+}

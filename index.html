@@ -1,0 +1,1534 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>拾错本 · 智能错题整理与 A4 自动出卷</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <style>
+    :root {
+      --paper-bg: #ffffff;
+      --app-bg: #f1f5f9;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+    }
+
+    body {
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--app-bg);
+      color: #0f172a;
+      margin: 0;
+    }
+
+    /* Hide scrollbars cleanly for horizontal pill rows */
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    /* A4 Preview Paper styling */
+    .a4-page {
+      width: 100%;
+      max-width: 794px; /* approx A4 at 96dpi */
+      min-height: 1040px;
+      background: #ffffff;
+      margin: 0 auto 24px auto;
+      padding: 40px 44px;
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.10), 0 1px 3px rgba(15, 23, 42, 0.06);
+      border-radius: 6px;
+      box-sizing: border-box;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .question-block {
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    .ans-lines {
+      background-image: repeating-linear-gradient(
+        to bottom,
+        transparent,
+        transparent 27px,
+        #cbd5e1 28px
+      );
+      border-bottom: 1px solid #cbd5e1;
+    }
+
+    .ans-grid {
+      background-size: 20px 20px;
+      background-image:
+        linear-gradient(to right, #e2e8f0 1px, transparent 1px),
+        linear-gradient(to bottom, #e2e8f0 1px, transparent 1px);
+      border: 1px solid #cbd5e1;
+    }
+
+    .ans-blank {
+      border: 1px dashed #cbd5e1;
+      background: #fafcff;
+    }
+
+    /* Smooth crop selection box */
+    .region-box {
+      transition: all 0.18s ease;
+      cursor: pointer;
+    }
+    .region-box:hover {
+      transform: scale(1.01);
+    }
+
+    /* Print Styles for exact A4 PDF export */
+    @media print {
+      @page {
+        size: A4 portrait;
+        margin: 12mm;
+      }
+      body {
+        background: #ffffff !important;
+      }
+      .no-print {
+        display: none !important;
+      }
+      #print-area {
+        display: block !important;
+        padding: 0 !important;
+        margin: 0 !important;
+      }
+      .a4-page {
+        box-shadow: none !important;
+        border-radius: 0 !important;
+        margin: 0 !important;
+        padding: 6mm 8mm !important;
+        max-width: none !important;
+        min-height: 0 !important;
+        page-break-after: always;
+      }
+      .a4-page:last-child {
+        page-break-after: auto;
+      }
+    }
+
+    /* Fraction helper */
+    .frac {
+      display: inline-flex;
+      flex-direction: column;
+      vertical-align: middle;
+      text-align: center;
+      font-size: 0.85em;
+      line-height: 1.05;
+      margin: 0 2px;
+    }
+    .frac > span:first-child {
+      border-bottom: 1px solid currentColor;
+      padding: 0 2px;
+    }
+    .frac > span:last-child {
+      padding: 0 2px;
+    }
+
+    /* Toast animation */
+    @keyframes fadeSlideUp {
+      from { opacity: 0; transform: translate(-50%, 10px); }
+      to { opacity: 1; transform: translate(-50%, 0); }
+    }
+    .toast-anim {
+      animation: fadeSlideUp 0.2s ease forwards;
+    }
+
+    @keyframes scanLine {
+      0% { top: 4%; opacity: 0.9; }
+      50% { top: 92%; opacity: 0.9; }
+      100% { top: 4%; opacity: 0.9; }
+    }
+    .scanner-beam {
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 3px;
+      background: linear-gradient(90deg, transparent, #2563eb, #38bdf8, #2563eb, transparent);
+      box-shadow: 0 0 12px rgba(37, 99, 235, 0.8);
+      animation: scanLine 1.2s ease-in-out infinite;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Top App Bar -->
+  <header class="no-print sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
+    <div class="max-w-7xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold text-sm shrink-0 shadow-sm">拾</div>
+        <div class="min-w-0">
+          <div class="font-bold text-slate-900 text-sm sm:text-base leading-tight truncate">拾错本 <span class="text-xs font-normal text-slate-500 hidden sm:inline">交互式原型预览</span></div>
+          <div class="text-[11px] text-slate-500 leading-tight truncate">拍照勾选 · 智能体快识 · 8科分类 · A4自动排版</div>
+        </div>
+      </div>
+
+      <!-- Desktop Tabs -->
+      <nav class="hidden md:flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+        <button data-tab="library" class="tab-btn px-3.5 py-1.5 rounded-lg text-sm font-medium transition">错题本 (<span id="nav-count-pending">0</span>)</button>
+        <button data-tab="snap" class="tab-btn px-3.5 py-1.5 rounded-lg text-sm font-medium transition">拍照勾选</button>
+        <button data-tab="paper" class="tab-btn px-3.5 py-1.5 rounded-lg text-sm font-medium transition">随机组卷 &amp; A4</button>
+      </nav>
+
+      <div class="flex items-center gap-2 shrink-0">
+        <button id="btn-quick-print" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-medium flex items-center gap-1.5 transition shadow-sm">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 9V2h12v7M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2M6 14h12v8H6z"/></svg>
+          <span>打印 A4</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-4 pt-4 pb-24 md:pb-8">
+
+    <!-- ==================== TAB 1: LIBRARY (错题本) ==================== -->
+    <section id="view-library" class="view-section">
+      <!-- Stats Strip -->
+      <div class="grid grid-cols-4 gap-2 sm:gap-3 mb-4">
+        <button data-status-filter="all" class="stat-card text-left bg-white rounded-xl p-3 border border-slate-200 hover:border-blue-300 transition shadow-sm">
+          <div class="text-[11px] text-slate-500">总错题</div>
+          <div id="stat-total" class="text-lg sm:text-2xl font-bold text-slate-900 mt-0.5">0</div>
+        </button>
+        <button data-status-filter="pending" class="stat-card text-left bg-white rounded-xl p-3 border border-rose-200 hover:border-rose-400 transition shadow-sm">
+          <div class="text-[11px] text-rose-600 font-medium">待订正</div>
+          <div id="stat-pending" class="text-lg sm:text-2xl font-bold text-rose-600 mt-0.5">0</div>
+        </button>
+        <button data-status-filter="keep" class="stat-card text-left bg-white rounded-xl p-3 border border-amber-200 hover:border-amber-400 transition shadow-sm">
+          <div class="text-[11px] text-amber-600 font-medium">保留巩固</div>
+          <div id="stat-keep" class="text-lg sm:text-2xl font-bold text-amber-600 mt-0.5">0</div>
+        </button>
+        <button data-status-filter="mastered" class="stat-card text-left bg-white rounded-xl p-3 border border-emerald-200 hover:border-emerald-400 transition shadow-sm">
+          <div class="text-[11px] text-emerald-600 font-medium">已掌握</div>
+          <div id="stat-mastered" class="text-lg sm:text-2xl font-bold text-emerald-600 mt-0.5">0</div>
+        </button>
+      </div>
+
+      <!-- Subject Filter Bar (8 Subjects) -->
+      <div class="bg-white rounded-2xl border border-slate-200 p-3 mb-4 shadow-sm">
+        <div class="flex items-center justify-between gap-2 mb-2.5">
+          <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5" id="subject-pills"></div>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+          <div class="flex items-center gap-1.5 text-xs" id="status-filter-pills">
+            <span class="text-slate-400 mr-0.5">状态:</span>
+            <button data-status="all" class="sf-pill px-2.5 py-1 rounded-full font-medium transition">全部</button>
+            <button data-status="pending" class="sf-pill px-2.5 py-1 rounded-full font-medium transition">待订正</button>
+            <button data-status="keep" class="sf-pill px-2.5 py-1 rounded-full font-medium transition">保留巩固</button>
+            <button data-status="mastered" class="sf-pill px-2.5 py-1 rounded-full font-medium transition">已掌握</button>
+          </div>
+          <div class="flex items-center gap-2">
+            <input id="search-input" type="text" placeholder="搜题干/知识点..." class="text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-blue-400 w-36 sm:w-44" />
+            <button id="btn-go-snap" class="text-xs px-3 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 font-medium whitespace-nowrap transition">+ 拍照录新题</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Questions List -->
+      <div id="library-list" class="grid grid-cols-1 lg:grid-cols-2 gap-3.5"></div>
+      <div id="library-empty" class="hidden text-center py-16 bg-white rounded-2xl border border-dashed border-slate-300">
+        <div class="text-3xl mb-2">📚</div>
+        <div class="text-sm font-medium text-slate-700">当前筛选下没有错题</div>
+        <div class="text-xs text-slate-500 mt-1">可以切换学科筛选，或前往「拍照勾选」录入新错题</div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: SNAP & OCR (拍照勾选与智能体识别) ==================== -->
+    <section id="view-snap" class="view-section hidden">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+
+        <!-- Left: Photo Sheet & Interactive Region Selection -->
+        <div class="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h2 class="font-bold text-slate-900 text-base">1. 拍照并勾选错题区域</h2>
+              <p class="text-xs text-slate-500">点击下方试卷里的题目框即可勾选错题，只上传勾选局部，识别更快</p>
+            </div>
+            <label class="cursor-pointer px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium transition">
+              上传真实照片
+              <input id="photo-upload" type="file" accept="image/*" capture="environment" class="hidden" />
+            </label>
+          </div>
+
+          <!-- Simulated Paper Canvas with Clickable Question Regions -->
+          <div id="paper-photo-stage" class="relative bg-[#f8f7f2] border border-slate-300 rounded-xl p-4 sm:p-5 overflow-hidden select-none shadow-inner">
+            <!-- Uploaded photo preview layer (shown if user uploads a real photo) -->
+            <div id="uploaded-photo-banner" class="hidden mb-3 bg-blue-50 border border-blue-200 rounded-lg p-2.5 flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <img id="uploaded-photo-thumb" src="" alt="上传试卷预览" class="w-10 h-10 object-cover rounded border border-blue-200 shrink-0" />
+                <div class="text-xs text-blue-800 truncate">已载入你的照片（演示环境使用结构化 mock 识别结果）</div>
+              </div>
+              <button id="btn-reset-sample" class="text-[11px] text-blue-700 underline shrink-0">恢复样张</button>
+            </div>
+
+            <div id="sample-sheet-content">
+              <div class="flex justify-between items-center border-b border-slate-400/50 pb-2 mb-3 text-xs text-slate-600">
+                <span class="font-semibold text-slate-800">八年级数学 · 期中模拟练习（示例卷面）</span>
+                <span>红笔圈出为模拟错题</span>
+              </div>
+
+              <!-- Region 1: Dual-column choice -->
+              <div data-region="r1" class="region-box relative rounded-lg border-2 p-3 mb-3 bg-white/80">
+                <div class="region-badge absolute -top-2.5 right-2 text-[11px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 shadow-sm"></div>
+                <div class="text-xs sm:text-sm text-slate-800 leading-relaxed pr-12">
+                  <span class="font-bold">3.</span> 若一次函数 <span class="italic">y = (k − 2)x + 3</span> 的函数值随 <span class="italic">x</span> 的增大而减小，则 <span class="italic">k</span> 的取值范围是（&nbsp;&nbsp;&nbsp;）
+                </div>
+                <!-- Intentionally uneven two-column layout mimicking scanned paper -->
+                <div class="grid grid-cols-2 gap-x-6 gap-y-1 mt-2 text-xs text-slate-700 pl-4">
+                  <div>A. <span class="italic">k</span> &gt; 2</div>
+                  <div>B. <span class="italic">k</span> &lt; 2</div>
+                  <div>C. <span class="italic">k</span> ≥ 2</div>
+                  <div>D. <span class="italic">k</span> ≤ 0</div>
+                </div>
+                <!-- Red pen cross mark simulation -->
+                <svg class="w-8 h-8 text-rose-500/80 absolute right-3 bottom-2 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 6l12 12M18 6L6 18"/></svg>
+              </div>
+
+              <!-- Region 2: Geometry question with diagram -->
+              <div data-region="r2" class="region-box relative rounded-lg border-2 p-3 mb-3 bg-white/80">
+                <div class="region-badge absolute -top-2.5 right-2 text-[11px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 shadow-sm"></div>
+                <div class="flex gap-3 items-start">
+                  <div class="text-xs sm:text-sm text-slate-800 leading-relaxed flex-1">
+                    <span class="font-bold">7.</span> 如图，在 △ABC 中，DE ∥ BC，AD = 2，DB = 4，DE = 3，求 BC 的长度。
+                    <div class="text-[11px] text-slate-500 mt-1 italic">（原卷手写区域：已自动标记待去笔迹抠图）</div>
+                  </div>
+                  <svg class="w-24 h-20 shrink-0 bg-white rounded border border-slate-200 p-1" viewBox="0 0 110 85">
+                    <polygon points="55,8 15,75 95,75" fill="none" stroke="#1e293b" stroke-width="1.8"/>
+                    <line x1="39" y1="35" x2="71" y2="35" stroke="#1e293b" stroke-width="1.5" stroke-dasharray="3,2"/>
+                    <text x="51" y="7" font-size="9" fill="#0f172a">A</text>
+                    <text x="6" y="79" font-size="9" fill="#0f172a">B</text>
+                    <text x="97" y="79" font-size="9" fill="#0f172a">C</text>
+                    <text x="27" y="34" font-size="9" fill="#0f172a">D</text>
+                    <text x="74" y="34" font-size="9" fill="#0f172a">E</text>
+                  </svg>
+                </div>
+              </div>
+
+              <!-- Region 3: Chemistry/Physics style or Long option -->
+              <div data-region="r3" class="region-box relative rounded-lg border-2 p-3 bg-white/80">
+                <div class="region-badge absolute -top-2.5 right-2 text-[11px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 shadow-sm"></div>
+                <div class="text-xs sm:text-sm text-slate-800 leading-relaxed pr-12">
+                  <span class="font-bold">11.</span>（物理）把标有“6V 3W”和“6V 6W”的两盏小灯泡串联接在电源两端，闭合开关后，下列说法正确的是（&nbsp;&nbsp;&nbsp;）
+                </div>
+                <div class="grid grid-cols-2 gap-x-4 gap-y-1 mt-2 text-[11px] text-slate-700 pl-4">
+                  <div>A. “6V 6W”的灯更亮</div>
+                  <div>B. 通过两灯的电流不相等</div>
+                  <div>C. “6V 3W”的灯实际功率更大</div>
+                  <div>D. 两灯总电阻为 12 Ω</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Scanning animation overlay -->
+            <div id="scan-overlay" class="hidden absolute inset-0 bg-blue-900/20 backdrop-blur-[1px] z-10 flex flex-col items-center justify-center">
+              <div class="scanner-beam"></div>
+              <div class="bg-white/95 rounded-xl px-4 py-3 shadow-lg text-center max-w-xs">
+                <div class="text-sm font-bold text-slate-900">智能体极速结构化识别中…</div>
+                <div id="scan-step-text" class="text-xs text-blue-600 mt-1">正在裁剪勾选区域并去除红笔批注</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between mt-3 text-xs text-slate-500">
+            <span>已勾选 <strong id="selected-region-count" class="text-blue-600">2</strong> 道待识别题目</span>
+            <button id="btn-toggle-all-regions" class="text-blue-600 hover:underline font-medium">全选 / 取消</button>
+          </div>
+        </div>
+
+        <!-- Right: Agent Fast-OCR Control & Structured JSON Preview -->
+        <div class="lg:col-span-5 flex flex-col gap-3.5">
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+            <h2 class="font-bold text-slate-900 text-base mb-1">2. 智能体快识别通道</h2>
+            <p class="text-xs text-slate-500 mb-3">仅提取题干、选项数组与插图坐标，避免大模型解题耗时，速度提升约 3～5 倍。</p>
+
+            <div class="space-y-2.5 mb-4">
+              <label class="flex items-start gap-2.5 p-2.5 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer hover:border-blue-300 transition">
+                <input id="opt-no-answer" type="radio" name="ocrAnswerMode" value="none" checked class="mt-0.5 accent-blue-600" />
+                <div>
+                  <div class="text-xs font-semibold text-slate-800">极速模式：不生成答案（推荐）</div>
+                  <div class="text-[11px] text-slate-500">孩子自行订正，省 token 且识别只需约 1～2 秒/题</div>
+                </div>
+              </label>
+              <label class="flex items-start gap-2.5 p-2.5 rounded-xl border border-slate-200 bg-white cursor-pointer hover:border-blue-300 transition">
+                <input id="opt-with-answer" type="radio" name="ocrAnswerMode" value="with" class="mt-0.5 accent-blue-600" />
+                <div>
+                  <div class="text-xs font-semibold text-slate-800">标准模式：异步生成参考答案</div>
+                  <div class="text-[11px] text-slate-500">题目先入册，答案在后台生成并默认隐藏</div>
+                </div>
+              </label>
+            </div>
+
+            <button id="btn-run-ocr" class="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-semibold text-sm transition shadow-sm flex items-center justify-center gap-2">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+              <span>开始极速识别并加入错题本</span>
+            </button>
+          </div>
+
+          <!-- Recognition Result Preview -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+            <div class="flex items-center justify-between mb-2">
+              <h3 class="font-bold text-slate-900 text-sm">3. 结构化拆解预览</h3>
+              <span id="ocr-timing-badge" class="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-medium hidden">耗时 1.3s</span>
+            </div>
+            <p class="text-[11px] text-slate-500 mb-2">双列/四列选项会被拆成独立数组 <code class="bg-slate-100 px-1 rounded">options[]</code>，排版引擎才能零串行自动对齐。</p>
+            <pre id="ocr-json-output" class="bg-slate-900 text-slate-100 text-[11px] leading-relaxed p-3 rounded-xl overflow-x-auto max-h-64 no-scrollbar">// 点击上方「开始极速识别」查看输出的 JSON 结构</pre>
+            <div id="ocr-add-notice" class="hidden mt-3 p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center justify-between gap-2">
+              <span id="ocr-add-text">已自动识别并入库</span>
+              <button id="btn-jump-library" class="font-semibold text-emerald-700 underline shrink-0">去错题本查看</button>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: RANDOM PAPER & A4 PREVIEW (随机组卷与打印) ==================== -->
+    <section id="view-paper" class="view-section hidden">
+      <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+
+        <!-- Left Controls (hidden on print) -->
+        <div class="no-print xl:col-span-4 bg-white rounded-2xl border border-slate-200 p-4 shadow-sm xl:sticky xl:top-20 space-y-4">
+          <div class="flex items-center justify-between">
+            <h2 class="font-bold text-slate-900 text-base">随机组卷 &amp; A4 自动排版</h2>
+            <button id="btn-reshuffle" class="px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold transition flex items-center gap-1">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+              <span>重新随机抽题</span>
+            </button>
+          </div>
+
+          <!-- Paper Title -->
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">试卷标题</label>
+            <input id="cfg-title" type="text" value="周末错题专项巩固卷（A4 打印版）" class="w-full text-sm px-3 py-1.5 rounded-lg border border-slate-200 focus:outline-none focus:border-blue-400" />
+          </div>
+
+          <!-- Subject selection -->
+          <div>
+            <div class="flex items-center justify-between mb-1.5">
+              <label class="text-xs font-semibold text-slate-700">抽取学科</label>
+              <div class="flex gap-2 text-[11px]">
+                <button id="btn-subj-all" class="text-blue-600 hover:underline">全选</button>
+                <button id="btn-subj-sci" class="text-slate-500 hover:underline">仅理科</button>
+                <button id="btn-subj-art" class="text-slate-500 hover:underline">仅文科</button>
+              </div>
+            </div>
+            <div id="cfg-subjects" class="flex flex-wrap gap-1.5"></div>
+          </div>
+
+          <!-- Status Pool -->
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1.5">错题来源池</label>
+            <div class="flex flex-wrap gap-2 text-xs">
+              <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 cursor-pointer bg-slate-50">
+                <input type="checkbox" class="cfg-status accent-rose-600" value="pending" checked />
+                <span>待订正</span>
+              </label>
+              <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 cursor-pointer bg-slate-50">
+                <input type="checkbox" class="cfg-status accent-amber-600" value="keep" checked />
+                <span>保留巩固</span>
+              </label>
+              <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 cursor-pointer bg-slate-50">
+                <input type="checkbox" class="cfg-status accent-emerald-600" value="mastered" />
+                <span>含已掌握</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Question Count -->
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <label class="text-xs font-semibold text-slate-700">抽题数量</label>
+              <span id="cfg-count-label" class="text-xs font-bold text-blue-600">6 题</span>
+            </div>
+            <input id="cfg-count" type="range" min="1" max="12" value="6" class="w-full accent-blue-600" />
+            <div class="flex justify-between text-[10px] text-slate-400">
+              <span>1 题</span>
+              <span>当前题池共 <span id="pool-available-count">0</span> 题</span>
+              <span>全部</span>
+            </div>
+          </div>
+
+          <!-- Layout Engine Controls -->
+          <div class="pt-3 border-t border-slate-100 space-y-3">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">选项自动分列策略</label>
+              <select id="cfg-option-layout" class="w-full text-xs px-2.5 py-2 rounded-lg border border-slate-200 bg-white focus:outline-none focus:border-blue-400">
+                <option value="auto">智能自适应（短4列 / 中2×2双列 / 长1列）</option>
+                <option value="2">统一双列网格（2×2 整齐对齐）</option>
+                <option value="1">统一单列竖排</option>
+              </select>
+            </div>
+
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">大小题混排策略</label>
+              <select id="cfg-sort-mode" class="w-full text-xs px-2.5 py-2 rounded-lg border border-slate-200 bg-white focus:outline-none focus:border-blue-400">
+                <option value="compact">紧凑省纸（小题自动填补空白）</option>
+                <option value="subject">按学科分组排列</option>
+                <option value="random">完全随机顺序</option>
+              </select>
+            </div>
+
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">订正区留白样式</label>
+              <select id="cfg-space-style" class="w-full text-xs px-2.5 py-2 rounded-lg border border-slate-200 bg-white focus:outline-none focus:border-blue-400">
+                <option value="auto">按学科自动（理化空白方格 / 文科横线）</option>
+                <option value="lines">全部横线</option>
+                <option value="grid">全部浅灰方格</option>
+                <option value="blank">全部纯空白框</option>
+              </select>
+            </div>
+
+            <label class="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+              <div>
+                <div class="text-xs font-semibold text-slate-800">末页附参考答案</div>
+                <div class="text-[10px] text-slate-500">默认关闭，方便孩子独立订正</div>
+              </div>
+              <input id="cfg-include-answers" type="checkbox" class="w-4 h-4 accent-blue-600" />
+            </label>
+          </div>
+
+          <button id="btn-export-pdf" class="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm transition shadow-sm flex items-center justify-center gap-2">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3M3 17v2a2 2 0 002 2h14a2 2 0 002-2v-2"/></svg>
+            <span>导出 / 打印 A4 PDF</span>
+          </button>
+        </div>
+
+        <!-- Right: Live A4 Printable Preview -->
+        <div class="xl:col-span-8">
+          <div class="no-print flex items-center justify-between mb-2.5 px-1">
+            <div class="text-xs text-slate-600">
+              实时 A4 排版预览：共 <strong id="preview-page-count" class="text-slate-900">1</strong> 页 · <strong id="preview-q-count" class="text-slate-900">0</strong> 题
+            </div>
+            <div class="text-[11px] text-slate-500">提示：点击右上角「打印 A4」可另存为标准 A4 PDF</div>
+          </div>
+          <div id="print-area"></div>
+        </div>
+
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Mobile Bottom Navigation -->
+  <nav class="no-print md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 px-2 pb-[env(safe-area-inset-bottom)]">
+    <div class="grid grid-cols-3 h-14">
+      <button data-tab="library" class="m-tab-btn flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h10"/></svg>
+        <span>错题本</span>
+      </button>
+      <button data-tab="snap" class="m-tab-btn flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/><circle cx="12" cy="13" r="3"/></svg>
+        <span>拍照勾选</span>
+      </button>
+      <button data-tab="paper" class="m-tab-btn flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+        <span>组卷 A4</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="no-print hidden fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-slate-900 text-white text-xs font-medium shadow-lg"></div>
+
+  <script>
+    // ==================== DATA MODEL & CONFIG ====================
+    const SUBJECTS = [
+      { id: '语文', color: 'bg-red-50 text-red-700 border-red-200', dot: 'bg-red-500', style: 'lines', group: 'art' },
+      { id: '数学', color: 'bg-blue-50 text-blue-700 border-blue-200', dot: 'bg-blue-500', style: 'grid', group: 'sci' },
+      { id: '物理', color: 'bg-indigo-50 text-indigo-700 border-indigo-200', dot: 'bg-indigo-500', style: 'grid', group: 'sci' },
+      { id: '化学', color: 'bg-teal-50 text-teal-700 border-teal-200', dot: 'bg-teal-500', style: 'blank', group: 'sci' },
+      { id: '政治', color: 'bg-orange-50 text-orange-700 border-orange-200', dot: 'bg-orange-500', style: 'lines', group: 'art' },
+      { id: '历史', color: 'bg-amber-50 text-amber-800 border-amber-200', dot: 'bg-amber-600', style: 'lines', group: 'art' },
+      { id: '地理', color: 'bg-emerald-50 text-emerald-700 border-emerald-200', dot: 'bg-emerald-500', style: 'lines', group: 'art' },
+      { id: '生物', color: 'bg-lime-50 text-lime-800 border-lime-200', dot: 'bg-lime-600', style: 'lines', group: 'sci' },
+    ];
+
+    const SUBJ_MAP = Object.fromEntries(SUBJECTS.map(s => [s.id, s]));
+
+    // Inline SVG diagrams so they scale crisply on A4 print
+    const DIAGRAMS = {
+      triangle_sim: `<svg viewBox="0 0 130 96" class="w-32 h-24 border border-slate-200 rounded bg-white p-1 shrink-0">
+        <polygon points="65,10 18,84 112,84" fill="none" stroke="#0f172a" stroke-width="1.8"/>
+        <line x1="46" y1="40" x2="84" y2="40" stroke="#0f172a" stroke-width="1.5" stroke-dasharray="3,2"/>
+        <text x="61" y="9" font-size="9" fill="#0f172a">A</text>
+        <text x="8" y="88" font-size="9" fill="#0f172a">B</text>
+        <text x="114" y="88" font-size="9" fill="#0f172a">C</text>
+        <text x="34" y="39" font-size="9" fill="#0f172a">D</text>
+        <text x="87" y="39" font-size="9" fill="#0f172a">E</text>
+        <text x="58" y="36" font-size="8" fill="#475569">DE∥BC</text>
+      </svg>`,
+      circuit_series: `<svg viewBox="0 0 140 84" class="w-36 h-20 border border-slate-200 rounded bg-white p-1 shrink-0">
+        <rect x="20" y="16" width="100" height="52" fill="none" stroke="#0f172a" stroke-width="1.5"/>
+        <rect x="38" y="8" width="24" height="16" fill="#fff" stroke="#0f172a" stroke-width="1.5"/>
+        <text x="45" y="19" font-size="8" fill="#0f172a">R1</text>
+        <rect x="78" y="8" width="24" height="16" fill="#fff" stroke="#0f172a" stroke-width="1.5"/>
+        <text x="85" y="19" font-size="8" fill="#0f172a">R2</text>
+        <rect x="58" y="61" width="24" height="14" fill="#fff" stroke="none"/>
+        <line x1="65" y1="60" x2="65" y2="76" stroke="#0f172a" stroke-width="2"/>
+        <line x1="74" y1="63" x2="74" y2="73" stroke="#0f172a" stroke-width="1.2"/>
+        <text x="61" y="57" font-size="8" fill="#475569">U</text>
+      </svg>`
+    };
+
+    const INITIAL_QUESTIONS = [
+      {
+        id: 'q1',
+        subject: '数学',
+        type: '选择题',
+        topic: '一元二次方程',
+        status: 'pending',
+        errorCount: 2,
+        blankHeight: 40,
+        stem: '关于 <i>x</i> 的一元二次方程 <i>x</i>² − 4<i>x</i> + <i>k</i> = 0 有两个不相等的实数根，则 <i>k</i> 的取值范围是（&nbsp;&nbsp;&nbsp;）',
+        options: [
+          { label: 'A', text: '<i>k</i> &lt; 4' },
+          { label: 'B', text: '<i>k</i> ≤ 4' },
+          { label: 'C', text: '<i>k</i> &gt; 4' },
+          { label: 'D', text: '<i>k</i> ≥ 4' }
+        ],
+        diagram: null,
+        answer: 'A（Δ = 16 − 4k &gt; 0 ⇒ k &lt; 4）'
+      },
+      {
+        id: 'q2',
+        subject: '数学',
+        type: '选择题',
+        topic: '二次函数',
+        status: 'keep',
+        errorCount: 3,
+        blankHeight: 48,
+        stem: '抛物线 <i>y</i> = −(<i>x</i> − 2)² + 5 的顶点坐标及开口方向分别是（&nbsp;&nbsp;&nbsp;）',
+        options: [
+          { label: 'A', text: '(2, 5)，开口向上' },
+          { label: 'B', text: '(2, 5)，开口向下' },
+          { label: 'C', text: '(−2, 5)，开口向上' },
+          { label: 'D', text: '(−2, 5)，开口向下' }
+        ],
+        diagram: null,
+        answer: 'B'
+      },
+      {
+        id: 'q3',
+        subject: '数学',
+        type: '解答题',
+        topic: '相似三角形',
+        status: 'pending',
+        errorCount: 1,
+        blankHeight: 150,
+        stem: '如图，在 △ABC 中，DE ∥ BC，AD = 2，DB = 4，DE = 3。请写出相似理由并求出 BC 的长度及 △ADE 与 △ABC 的面积比。',
+        options: [],
+        diagram: 'triangle_sim',
+        answer: 'AD/AB = 2/6 = 1/3，故 BC = 9，面积比为 1∶9。'
+      },
+      {
+        id: 'q4',
+        subject: '物理',
+        type: '选择题',
+        topic: '串联电路',
+        status: 'pending',
+        errorCount: 2,
+        blankHeight: 68,
+        stem: '如图所示串联电路中，R<sub>1</sub> = 6 Ω，R<sub>2</sub> = 12 Ω，电源电压 U 保持不变。闭合开关后，下列说法正确的是（&nbsp;&nbsp;&nbsp;）',
+        options: [
+          { label: 'A', text: 'R<sub>1</sub> 与 R<sub>2</sub> 电流之比为 1∶2' },
+          { label: 'B', text: 'R<sub>1</sub> 与 R<sub>2</sub> 电压之比为 1∶2' },
+          { label: 'C', text: '电路总电阻为 4 Ω' },
+          { label: 'D', text: 'R<sub>1</sub> 消耗功率大于 R<sub>2</sub>' }
+        ],
+        diagram: 'circuit_series',
+        answer: 'B（串联电流相等，电压与电阻成正比）'
+      },
+      {
+        id: 'q5',
+        subject: '化学',
+        type: '选择题',
+        topic: '酸碱中和',
+        status: 'keep',
+        errorCount: 1,
+        blankHeight: 54,
+        stem: '向稀盐酸中逐滴加入氢氧化钠溶液至过量，溶液 pH 变化及对应微观粒子说法正确的是（&nbsp;&nbsp;&nbsp;）',
+        options: [
+          { label: 'A', text: 'pH 从大于 7 逐渐减小到小于 7' },
+          { label: 'B', text: '恰好完全反应时溶液中无离子' },
+          { label: 'C', text: '滴加酚酞后溶液先无色后变红' },
+          { label: 'D', text: '反应前后 Na⁺ 数量逐渐减少' }
+        ],
+        diagram: null,
+        answer: 'C'
+      },
+      {
+        id: 'q6',
+        subject: '语文',
+        type: '选择题',
+        topic: '病句辨析',
+        status: 'pending',
+        errorCount: 2,
+        blankHeight: 44,
+        stem: '下列各句中，没有语病的一项是（&nbsp;&nbsp;&nbsp;）',
+        options: [
+          { label: 'A', text: '通过这次校外实践活动，使同学们拓宽了视野并学会了团队合作。' },
+          { label: 'B', text: '能否养成良好的阅读习惯，是提高语文写作能力的关键因素。' },
+          { label: 'C', text: '为了防止此类安全事故不再发生，学校加强了课间巡查力度。' },
+          { label: 'D', text: '秋日的岳麓山枫叶层林尽染，吸引了众多市民前来登高赏景。' }
+        ],
+        diagram: null,
+        answer: 'D（A缺主语，B两面对一面，C否定不当）'
+      },
+      {
+        id: 'q7',
+        subject: '语文',
+        type: '材料题',
+        topic: '古诗赏析',
+        status: 'mastered',
+        errorCount: 1,
+        blankHeight: 112,
+        stem: '阅读《饮酒（其五）》中“采菊东篱下，悠然见南山”，请从炼字角度赏析“见”字为什么不能换成“望”字。',
+        options: [],
+        diagram: null,
+        answer: '“见”表现不经意间与南山相遇的闲适自然，契合诗人归隐后物我两忘的心境；“望”则带刻意寻找之意。'
+      },
+      {
+        id: 'q8',
+        subject: '政治',
+        type: '简答题',
+        topic: '法治与德治',
+        status: 'pending',
+        errorCount: 1,
+        blankHeight: 112,
+        stem: '结合生活实例，简述为什么国家和社会治理需要“法律”和“道德”共同发挥作用。',
+        options: [],
+        diagram: null,
+        answer: '法律与道德相辅相成，法治体现道德理念、强化支撑；德治滋养法治精神、强化规范。'
+      },
+      {
+        id: 'q9',
+        subject: '历史',
+        type: '选择题',
+        topic: '近代化探索',
+        status: 'mastered',
+        errorCount: 1,
+        blankHeight: 40,
+        stem: '洋务运动与戊戌变法在学习西方内容上的最主要区别是（&nbsp;&nbsp;&nbsp;）',
+        options: [
+          { label: 'A', text: '前者学制度，后者学技术' },
+          { label: 'B', text: '前者学技术，后者学制度' },
+          { label: 'C', text: '前者学思想，后者学军事' },
+          { label: 'D', text: '两者均只学习西方军事' }
+        ],
+        diagram: null,
+        answer: 'B'
+      },
+      {
+        id: 'q10',
+        subject: '地理',
+        type: '选择题',
+        topic: '气候类型',
+        status: 'pending',
+        errorCount: 1,
+        blankHeight: 38,
+        stem: '“夏季高温多雨，冬季寒冷干燥”描述的是下列哪种气候类型（&nbsp;&nbsp;&nbsp;）',
+        options: [
+          { label: 'A', text: '温带季风' },
+          { label: 'B', text: '亚热带季风' },
+          { label: 'C', text: '地中海气候' },
+          { label: 'D', text: '温带海洋' }
+        ],
+        diagram: null,
+        answer: 'A'
+      },
+      {
+        id: 'q11',
+        subject: '生物',
+        type: '选择题',
+        topic: '光合与呼吸',
+        status: 'keep',
+        errorCount: 2,
+        blankHeight: 52,
+        stem: '在夜晚无光条件下，绿色植物叶片进行的生理活动主要是（&nbsp;&nbsp;&nbsp;）',
+        options: [
+          { label: 'A', text: '仅进行光合作用' },
+          { label: 'B', text: '进行呼吸作用和蒸腾作用' },
+          { label: 'C', text: '释放大量氧气' },
+          { label: 'D', text: '停止所有生命活动' }
+        ],
+        diagram: null,
+        answer: 'B'
+      }
+    ];
+
+    const OCR_REGIONS = {
+      r1: {
+        id: 'r1',
+        json: {
+          subject: '数学',
+          type: '选择题',
+          topic: '一次函数性质',
+          stem: '若一次函数 y = (k − 2)x + 3 的函数值随 x 的增大而减小，则 k 的取值范围是（ ）',
+          options: [
+            { label: 'A', text: 'k > 2' },
+            { label: 'B', text: 'k < 2' },
+            { label: 'C', text: 'k ≥ 2' },
+            { label: 'D', text: 'k ≤ 0' }
+          ],
+          figure_bbox: null,
+          suggested_blank_mm: 12
+        },
+        record: {
+          subject: '数学',
+          type: '选择题',
+          topic: '一次函数性质',
+          status: 'pending',
+          errorCount: 1,
+          blankHeight: 40,
+          stem: '若一次函数 <i>y</i> = (<i>k</i> − 2)<i>x</i> + 3 的函数值随 <i>x</i> 的增大而减小，则 <i>k</i> 的取值范围是（&nbsp;&nbsp;&nbsp;）',
+          options: [
+            { label: 'A', text: '<i>k</i> &gt; 2' },
+            { label: 'B', text: '<i>k</i> &lt; 2' },
+            { label: 'C', text: '<i>k</i> ≥ 2' },
+            { label: 'D', text: '<i>k</i> ≤ 0' }
+          ],
+          diagram: null,
+          answer: 'B（斜率 k − 2 &lt; 0 ⇒ k &lt; 2）'
+        }
+      },
+      r2: {
+        id: 'r2',
+        json: {
+          subject: '数学',
+          type: '解答题',
+          topic: '相似三角形计算',
+          stem: '如图，在 △ABC 中，DE ∥ BC，AD = 2，DB = 4，DE = 3，求 BC 的长度。',
+          options: [],
+          figure_bbox: [412, 620, 560, 890],
+          suggested_blank_mm: 40
+        },
+        record: {
+          subject: '数学',
+          type: '解答题',
+          topic: '相似三角形计算',
+          status: 'pending',
+          errorCount: 1,
+          blankHeight: 140,
+          stem: '如图，在 △ABC 中，DE ∥ BC，AD = 2，DB = 4，DE = 3，求 BC 的长度。',
+          options: [],
+          diagram: 'triangle_sim',
+          answer: 'BC = 9'
+        }
+      },
+      r3: {
+        id: 'r3',
+        json: {
+          subject: '物理',
+          type: '选择题',
+          topic: '电功率比较',
+          stem: '把标有“6V 3W”和“6V 6W”的两盏小灯泡串联接在电源两端，闭合开关后，下列说法正确的是（ ）',
+          options: [
+            { label: 'A', text: '“6V 6W”的灯更亮' },
+            { label: 'B', text: '通过两灯的电流不相等' },
+            { label: 'C', text: '“6V 3W”的灯实际功率更大' },
+            { label: 'D', text: '两灯总电阻为 12 Ω' }
+          ],
+          figure_bbox: null,
+          suggested_blank_mm: 18
+        },
+        record: {
+          subject: '物理',
+          type: '选择题',
+          topic: '电功率比较',
+          status: 'pending',
+          errorCount: 1,
+          blankHeight: 62,
+          stem: '把标有“6V 3W”和“6V 6W”的两盏小灯泡串联接在电源两端，闭合开关后，下列说法正确的是（&nbsp;&nbsp;&nbsp;）',
+          options: [
+            { label: 'A', text: '“6V 6W”的灯更亮' },
+            { label: 'B', text: '通过两灯的电流不相等' },
+            { label: 'C', text: '“6V 3W”的灯实际功率更大' },
+            { label: 'D', text: '两灯总电阻为 12 Ω' }
+          ],
+          diagram: null,
+          answer: 'C（R1=12Ω &gt; R2=6Ω，串联电流相同，P=I²R，电阻大者更亮）'
+        }
+      }
+    };
+
+    // ==================== STATE ====================
+    let state = {
+      activeTab: 'library',
+      questions: loadSavedQuestions(),
+      subjectFilter: '全部',
+      statusFilter: 'all',
+      search: '',
+      selectedRegions: new Set(['r1', 'r2']),
+      paperSubjects: new Set(SUBJECTS.map(s => s.id)),
+      paperStatuses: new Set(['pending', 'keep']),
+      paperCount: 6,
+      paperIds: [], // currently drawn random paper IDs
+      optionLayout: 'auto',
+      sortMode: 'compact',
+      spaceStyle: 'auto',
+      includeAnswers: false,
+      paperTitle: '周末错题专项巩固卷（A4 打印版）',
+      expandedAnswers: new Set()
+    };
+
+    function loadSavedQuestions() {
+      try {
+        const raw = localStorage.getItem('shicuoben_demo_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        }
+      } catch (e) {}
+      return JSON.parse(JSON.stringify(INITIAL_QUESTIONS));
+    }
+
+    function saveQuestions() {
+      try {
+        localStorage.setItem('shicuoben_demo_v1', JSON.stringify(state.questions));
+      } catch (e) {}
+    }
+
+    function stripHtml(html) {
+      const div = document.createElement('div');
+      div.innerHTML = html || '';
+      return div.textContent || div.innerText || '';
+    }
+
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.classList.remove('hidden', 'toast-anim');
+      void t.offsetWidth;
+      t.classList.add('toast-anim');
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => t.classList.add('hidden'), 2400);
+    }
+
+    // ==================== ADAPTIVE COLUMN LOGIC ====================
+    function getOptionCols(options, forceMode = 'auto') {
+      if (!options || options.length === 0) return 1;
+      if (forceMode === '1') return 1;
+      if (forceMode === '2') return 2;
+      const maxLen = Math.max(...options.map(o => stripHtml(o.text).trim().length));
+      if (maxLen <= 7 && options.length <= 4) return 4;
+      if (maxLen <= 18) return 2;
+      return 1;
+    }
+
+    function optionGridClass(cols) {
+      if (cols === 4) return 'grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-1.5';
+      if (cols === 2) return 'grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-1.5';
+      return 'grid-cols-1 gap-y-1.5';
+    }
+
+    function printOptionGridClass(cols) {
+      if (cols === 4) return 'grid-cols-4 gap-x-3 gap-y-1';
+      if (cols === 2) return 'grid-cols-2 gap-x-6 gap-y-1';
+      return 'grid-cols-1 gap-y-1';
+    }
+
+    // ==================== TAB SWITCHING ====================
+    function switchTab(tab) {
+      state.activeTab = tab;
+      document.querySelectorAll('.view-section').forEach(el => el.classList.add('hidden'));
+      document.getElementById('view-' + tab).classList.remove('hidden');
+
+      document.querySelectorAll('.tab-btn').forEach(btn => {
+        const active = btn.dataset.tab === tab;
+        btn.className = active
+          ? 'tab-btn px-3.5 py-1.5 rounded-lg text-sm font-semibold bg-white text-blue-600 shadow-sm transition'
+          : 'tab-btn px-3.5 py-1.5 rounded-lg text-sm font-medium text-slate-600 hover:text-slate-900 transition';
+      });
+      document.querySelectorAll('.m-tab-btn').forEach(btn => {
+        const active = btn.dataset.tab === tab;
+        btn.className = active
+          ? 'm-tab-btn flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-blue-600'
+          : 'm-tab-btn flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-slate-500';
+      });
+
+      if (tab === 'paper') {
+        if (state.paperIds.length === 0) drawRandomPaper();
+        else renderPaperView();
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    // ==================== RENDER LIBRARY ====================
+    function renderLibrary() {
+      const qs = state.questions;
+      const pendingCount = qs.filter(q => q.status === 'pending').length;
+      const keepCount = qs.filter(q => q.status === 'keep').length;
+      const masteredCount = qs.filter(q => q.status === 'mastered').length;
+
+      document.getElementById('stat-total').textContent = qs.length;
+      document.getElementById('stat-pending').textContent = pendingCount;
+      document.getElementById('stat-keep').textContent = keepCount;
+      document.getElementById('stat-mastered').textContent = masteredCount;
+      document.getElementById('nav-count-pending').textContent = pendingCount + keepCount;
+
+      // Subject pills
+      const pillsWrap = document.getElementById('subject-pills');
+      const allSubjs = ['全部', ...SUBJECTS.map(s => s.id)];
+      pillsWrap.innerHTML = allSubjs.map(name => {
+        const count = name === '全部' ? qs.length : qs.filter(q => q.subject === name).length;
+        const active = state.subjectFilter === name;
+        return `<button data-subj="${name}" class="subj-pill shrink-0 px-3 py-1.5 rounded-full text-xs font-medium border transition ${
+          active ? 'bg-blue-600 text-white border-blue-600 shadow-sm' : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300'
+        }">${name} <span class="${active ? 'text-blue-100' : 'text-slate-400'}">${count}</span></button>`;
+      }).join('');
+
+      pillsWrap.querySelectorAll('.subj-pill').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.subjectFilter = btn.dataset.subj;
+          renderLibrary();
+        });
+      });
+
+      // Status filter pills
+      document.querySelectorAll('.sf-pill').forEach(btn => {
+        const active = btn.dataset.status === state.statusFilter;
+        btn.className = active
+          ? 'sf-pill px-2.5 py-1 rounded-full font-semibold bg-slate-900 text-white transition'
+          : 'sf-pill px-2.5 py-1 rounded-full font-medium bg-slate-100 text-slate-600 hover:bg-slate-200 transition';
+      });
+
+      // Filter list
+      const kw = state.search.trim().toLowerCase();
+      const filtered = qs.filter(q => {
+        if (state.subjectFilter !== '全部' && q.subject !== state.subjectFilter) return false;
+        if (state.statusFilter !== 'all' && q.status !== state.statusFilter) return false;
+        if (kw) {
+          const text = (q.subject + ' ' + q.topic + ' ' + stripHtml(q.stem)).toLowerCase();
+          if (!text.includes(kw)) return false;
+        }
+        return true;
+      });
+
+      const listEl = document.getElementById('library-list');
+      const emptyEl = document.getElementById('library-empty');
+      if (filtered.length === 0) {
+        listEl.innerHTML = '';
+        emptyEl.classList.remove('hidden');
+        return;
+      }
+      emptyEl.classList.add('hidden');
+
+      listEl.innerHTML = filtered.map(q => {
+        const meta = SUBJ_MAP[q.subject] || SUBJECTS[1];
+        const cols = getOptionCols(q.options, 'auto');
+        const colsLabel = cols === 4 ? '自适应 4 列' : cols === 2 ? '自适应 2×2 双列' : '自适应 1 列';
+        const showAns = state.expandedAnswers.has(q.id);
+        const isMastered = q.status === 'mastered';
+
+        return `
+        <article class="bg-white rounded-2xl border ${isMastered ? 'border-emerald-200 bg-emerald-50/20' : 'border-slate-200'} p-4 shadow-sm flex flex-col justify-between gap-3 transition hover:shadow-md">
+          <div>
+            <!-- Top Row -->
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="px-2 py-0.5 rounded-md border text-[11px] font-semibold ${meta.color}">${q.subject}</span>
+                <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px]">${q.type}</span>
+                <span class="text-[11px] text-slate-400">· ${q.topic}</span>
+                ${q.options.length > 0 ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-600 font-medium">${colsLabel}</span>` : ''}
+              </div>
+              <span class="text-[11px] text-slate-400 shrink-0">错 ${q.errorCount} 次</span>
+            </div>
+
+            <!-- Stem & Diagram -->
+            <div class="flex gap-3 items-start ${isMastered ? 'opacity-70' : ''}">
+              <div class="text-sm text-slate-800 leading-relaxed flex-1">${q.stem}</div>
+              ${q.diagram && DIAGRAMS[q.diagram] ? DIAGRAMS[q.diagram] : ''}
+            </div>
+
+            <!-- Options Grid -->
+            ${q.options.length > 0 ? `
+              <div class="grid ${optionGridClass(cols)} mt-2.5 text-xs sm:text-[13px] text-slate-700 bg-slate-50 rounded-xl p-2.5 border border-slate-100 ${isMastered ? 'opacity-70' : ''}">
+                ${q.options.map(o => `<div><span class="font-semibold text-slate-900">${o.label}.</span> ${o.text}</div>`).join('')}
+              </div>
+            ` : ''}
+
+            <!-- Collapsible Answer -->
+            ${showAns ? `
+              <div class="mt-2.5 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                <span class="font-semibold">参考答案：</span>${q.answer || '暂未生成（极速无答案模式）'}
+              </div>
+            ` : ''}
+          </div>
+
+          <!-- Bottom Actions -->
+          <div class="flex items-center justify-between gap-2 pt-2.5 border-t border-slate-100 flex-wrap">
+            <div class="flex items-center gap-1">
+              <button data-act="status" data-id="${q.id}" data-val="pending" class="px-2.5 py-1 rounded-lg text-[11px] font-medium border transition ${
+                q.status === 'pending' ? 'bg-rose-600 text-white border-rose-600' : 'bg-white text-slate-600 border-slate-200 hover:border-rose-300'
+              }">待订正</button>
+              <button data-act="status" data-id="${q.id}" data-val="keep" class="px-2.5 py-1 rounded-lg text-[11px] font-medium border transition ${
+                q.status === 'keep' ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-slate-600 border-slate-200 hover:border-amber-300'
+              }">保留</button>
+              <button data-act="status" data-id="${q.id}" data-val="mastered" class="px-2.5 py-1 rounded-lg text-[11px] font-medium border transition flex items-center gap-1 ${
+                q.status === 'mastered' ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
+              }"><span>✓ 已掌握</span></button>
+            </div>
+
+            <div class="flex items-center gap-2 text-[11px]">
+              <div class="flex items-center gap-1 text-slate-500" title="调整打印留白高度">
+                <span>留白</span>
+                <button data-act="blank-minus" data-id="${q.id}" class="w-5 h-5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold">−</button>
+                <span class="w-7 text-center font-medium text-slate-700">${q.blankHeight}</span>
+                <button data-act="blank-plus" data-id="${q.id}" class="w-5 h-5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold">+</button>
+              </div>
+              <button data-act="toggle-ans" data-id="${q.id}" class="text-blue-600 hover:underline font-medium">${showAns ? '隐藏答案' : '看答案'}</button>
+            </div>
+          </div>
+        </article>`;
+      }).join('');
+
+      // Attach listeners
+      listEl.querySelectorAll('button[data-act]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.id;
+          const act = btn.dataset.act;
+          const q = state.questions.find(item => item.id === id);
+          if (!q) return;
+
+          if (act === 'status') {
+            q.status = btn.dataset.val;
+            saveQuestions();
+            renderLibrary();
+            const labelMap = { pending: '已标为「待订正」', keep: '已「保留巩固」，下次组卷继续抽取', mastered: '已勾选「掌握」，日常组卷将跳过' };
+            showToast(labelMap[q.status]);
+          } else if (act === 'blank-minus') {
+            q.blankHeight = Math.max(24, q.blankHeight - 20);
+            saveQuestions();
+            renderLibrary();
+          } else if (act === 'blank-plus') {
+            q.blankHeight = Math.min(260, q.blankHeight + 20);
+            saveQuestions();
+            renderLibrary();
+          } else if (act === 'toggle-ans') {
+            if (state.expandedAnswers.has(id)) state.expandedAnswers.delete(id);
+            else state.expandedAnswers.add(id);
+            renderLibrary();
+          }
+        });
+      });
+    }
+
+    // ==================== RENDER SNAP / OCR ====================
+    function renderSnapRegions() {
+      document.querySelectorAll('.region-box').forEach(box => {
+        const key = box.dataset.region;
+        const selected = state.selectedRegions.has(key);
+        const badge = box.querySelector('.region-badge');
+        if (selected) {
+          box.className = 'region-box relative rounded-lg border-2 border-blue-600 ring-2 ring-blue-100 p-3 mb-3 bg-blue-50/40';
+          badge.className = 'region-badge absolute -top-2.5 right-2 text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-600 text-white shadow-sm';
+          badge.textContent = '✓ 已勾选错题';
+        } else {
+          box.className = 'region-box relative rounded-lg border-2 border-dashed border-slate-300 p-3 mb-3 bg-white/80 opacity-80';
+          badge.className = 'region-badge absolute -top-2.5 right-2 text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-200 text-slate-600';
+          badge.textContent = '点击勾选';
+        }
+      });
+      document.getElementById('selected-region-count').textContent = state.selectedRegions.size;
+    }
+
+    function runOcrSimulation() {
+      if (state.selectedRegions.size === 0) {
+        showToast('请先在左侧试卷上勾选至少 1 道错题');
+        return;
+      }
+      const noAnswer = document.querySelector('input[name="ocrAnswerMode"]:checked').value === 'none';
+      const overlay = document.getElementById('scan-overlay');
+      const stepText = document.getElementById('scan-step-text');
+      const btn = document.getElementById('btn-run-ocr');
+
+      btn.disabled = true;
+      overlay.classList.remove('hidden');
+      stepText.textContent = '步骤 1/2：局部裁剪勾选区域并去除红笔批注…';
+
+      const delay1 = noAnswer ? 600 : 850;
+      const delay2 = noAnswer ? 1250 : 2100;
+
+      setTimeout(() => {
+        stepText.textContent = noAnswer
+          ? '步骤 2/2：极速提取题干与 options[] 数组（跳过解题）…'
+          : '步骤 2/2：提取结构化题干并异步请求参考答案…';
+      }, delay1);
+
+      setTimeout(() => {
+        overlay.classList.add('hidden');
+        btn.disabled = false;
+
+        const chosen = Array.from(state.selectedRegions).map(k => OCR_REGIONS[k]);
+        const jsonPreview = chosen.map(item => {
+          const obj = { ...item.json };
+          if (!noAnswer) obj.answer_async = '已加入后台生成队列';
+          return obj;
+        });
+
+        document.getElementById('ocr-json-output').textContent = JSON.stringify(jsonPreview, null, 2);
+        const timingBadge = document.getElementById('ocr-timing-badge');
+        timingBadge.classList.remove('hidden');
+        timingBadge.textContent = noAnswer ? `极速完成 · 1.2s` : `完成 · 2.1s（含答案队列）`;
+
+        // Add to library (avoid duplicate exact stem if clicked twice)
+        let added = 0;
+        chosen.forEach((item, idx) => {
+          const exists = state.questions.some(q => stripHtml(q.stem) === stripHtml(item.record.stem));
+          if (!exists) {
+            state.questions.unshift({
+              ...JSON.parse(JSON.stringify(item.record)),
+              id: 'ocr_' + Date.now() + '_' + idx,
+              answer: noAnswer ? '' : item.record.answer
+            });
+            added++;
+          }
+        });
+        saveQuestions();
+        renderLibrary();
+
+        const notice = document.getElementById('ocr-add-notice');
+        notice.classList.remove('hidden');
+        document.getElementById('ocr-add-text').textContent = added > 0
+          ? `已新增 ${added} 道错题并自动完成双列/公式结构化拆解`
+          : `所选题目已在错题本中（已刷新结构化 JSON 预览）`;
+        showToast(added > 0 ? `成功录入 ${added} 道错题！` : '识别完成，结构化数据已刷新');
+      }, delay2);
+    }
+
+    // ==================== RANDOM PAPER & A4 PAGINATION ====================
+    function getFilteredPool() {
+      return state.questions.filter(q => state.paperSubjects.has(q.subject) && state.paperStatuses.has(q.status));
+    }
+
+    function drawRandomPaper() {
+      const pool = getFilteredPool();
+      const shuffled = [...pool].sort(() => Math.random() - 0.5);
+      const count = Math.min(state.paperCount, shuffled.length);
+      state.paperIds = shuffled.slice(0, count).map(q => q.id);
+      renderPaperView();
+    }
+
+    function renderPaperControls() {
+      const wrap = document.getElementById('cfg-subjects');
+      wrap.innerHTML = SUBJECTS.map(s => {
+        const active = state.paperSubjects.has(s.id);
+        return `<button data-psubj="${s.id}" class="px-2.5 py-1 rounded-full text-xs font-medium border transition ${
+          active ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-600 border-slate-200 hover:border-blue-300'
+        }">${s.id}</button>`;
+      }).join('');
+
+      wrap.querySelectorAll('button[data-psubj]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.psubj;
+          if (state.paperSubjects.has(id)) state.paperSubjects.delete(id);
+          else state.paperSubjects.add(id);
+          renderPaperControls();
+          drawRandomPaper();
+        });
+      });
+
+      const poolCount = getFilteredPool().length;
+      document.getElementById('pool-available-count').textContent = poolCount;
+      const slider = document.getElementById('cfg-count');
+      slider.max = Math.max(1, poolCount);
+      if (state.paperCount > poolCount && poolCount > 0) state.paperCount = poolCount;
+      slider.value = Math.min(state.paperCount, Math.max(1, poolCount));
+      document.getElementById('cfg-count-label').textContent = `${Math.min(state.paperCount, poolCount)} 题`;
+    }
+
+    function getOrderedPaperQuestions() {
+      let picked = state.paperIds.map(id => state.questions.find(q => q.id === id)).filter(Boolean);
+      if (state.sortMode === 'subject') {
+        const order = SUBJECTS.map(s => s.id);
+        picked.sort((a, b) => order.indexOf(a.subject) - order.indexOf(b.subject));
+      } else if (state.sortMode === 'compact') {
+        // Put medium/small questions first so they pack densely without wasting space
+        picked.sort((a, b) => {
+          const ha = (a.blankHeight || 50) + (a.diagram ? 60 : 0) + (a.options.length ? 40 : 20);
+          const hb = (b.blankHeight || 50) + (b.diagram ? 60 : 0) + (b.options.length ? 40 : 20);
+          return ha - hb;
+        });
+      }
+      return picked;
+    }
+
+    function getSpaceClass(subject) {
+      if (state.spaceStyle === 'lines') return 'ans-lines';
+      if (state.spaceStyle === 'grid') return 'ans-grid';
+      if (state.spaceStyle === 'blank') return 'ans-blank';
+      const meta = SUBJ_MAP[subject];
+      if (!meta) return 'ans-blank';
+      return meta.style === 'lines' ? 'ans-lines' : meta.style === 'grid' ? 'ans-grid' : 'ans-blank';
+    }
+
+    function estimateBlockHeight(q) {
+      let h = 42; // stem
+      if (q.diagram) h += 68;
+      if (q.options.length > 0) {
+        const cols = getOptionCols(q.options, state.optionLayout);
+        h += cols === 4 ? 30 : cols === 2 ? 52 : 96;
+      }
+      h += (q.blankHeight || 48) + 26;
+      return h;
+    }
+
+    function renderPaperView() {
+      renderPaperControls();
+      const picked = getOrderedPaperQuestions();
+      const container = document.getElementById('print-area');
+
+      if (picked.length === 0) {
+        document.getElementById('preview-page-count').textContent = '0';
+        document.getElementById('preview-q-count').textContent = '0';
+        container.innerHTML = `<div class="bg-white rounded-2xl border border-dashed border-slate-300 p-12 text-center text-sm text-slate-500">当前学科与状态池中没有题目，请先勾选学科或错题状态。</div>`;
+        return;
+      }
+
+      // Bin-pack questions into A4 pages cleanly
+      const PAGE_BUDGET_P1 = 830; // minus header
+      const PAGE_BUDGET_REST = 910;
+      const pages = [];
+      let current = [];
+      let used = 0;
+
+      picked.forEach(q => {
+        const budget = pages.length === 0 ? PAGE_BUDGET_P1 : PAGE_BUDGET_REST;
+        const h = estimateBlockHeight(q);
+        if (current.length > 0 && used + h > budget) {
+          pages.push(current);
+          current = [q];
+          used = h;
+        } else {
+          current.push(q);
+          used += h;
+        }
+      });
+      if (current.length > 0) pages.push(current);
+
+      const totalPages = pages.length + (state.includeAnswers ? 1 : 0);
+      document.getElementById('preview-page-count').textContent = totalPages;
+      document.getElementById('preview-q-count').textContent = picked.length;
+
+      let globalIdx = 1;
+      const todayStr = '2026 年 12 月 31 日';
+      const htmlPages = pages.map((pageQs, pIdx) => {
+        const isFirst = pIdx === 0;
+        const headerHtml = isFirst ? `
+          <div class="border-b-2 border-slate-900 pb-3 mb-5">
+            <h1 class="text-xl font-bold text-center text-slate-900 tracking-wide">${state.paperTitle}</h1>
+            <div class="flex flex-wrap justify-between items-center text-xs text-slate-600 mt-3 gap-2">
+              <span>姓名：____________</span>
+              <span>日期：${todayStr}</span>
+              <span>题量：共 ${picked.length} 题</span>
+              <span>总订正：□ 全部过关</span>
+            </div>
+          </div>
+        ` : `
+          <div class="flex justify-between items-center text-[11px] text-slate-400 border-b border-slate-200 pb-1.5 mb-4">
+            <span>${state.paperTitle}（续页）</span>
+            <span>第 ${pIdx + 1} 页</span>
+          </div>
+        `;
+
+        const bodyHtml = pageQs.map(q => {
+          const num = globalIdx++;
+          const cols = getOptionCols(q.options, state.optionLayout);
+          const spaceCls = getSpaceClass(q.subject);
+          return `
+            <div class="question-block mb-5 pb-3 border-b border-slate-100 last:border-b-0">
+              <div class="flex items-start gap-2.5">
+                <div class="flex-1 min-w-0">
+                  <div class="text-[13.5px] leading-relaxed text-slate-900">
+                    <span class="font-bold mr-1">${num}.</span>
+                    <span class="inline-block text-[10px] font-semibold px-1.5 py-0.2 mr-1.5 rounded border border-slate-300 text-slate-700 align-middle">${q.subject} · ${q.type}</span>
+                    ${q.stem}
+                  </div>
+                  ${q.options.length > 0 ? `
+                    <div class="grid ${printOptionGridClass(cols)} mt-2 pl-5 text-[12.5px] text-slate-800">
+                      ${q.options.map(o => `<div><span class="font-semibold">${o.label}.</span> ${o.text}</div>`).join('')}
+                    </div>
+                  ` : ''}
+                </div>
+                ${q.diagram && DIAGRAMS[q.diagram] ? `<div class="shrink-0 mt-0.5">${DIAGRAMS[q.diagram]}</div>` : ''}
+              </div>
+              <div class="mt-2.5 ml-5 rounded ${spaceCls} relative" style="height: ${q.blankHeight}px;">
+                <span class="absolute top-1 left-2 text-[9px] text-slate-400 select-none">订正区</span>
+                <span class="absolute top-1 right-2 text-[9px] text-slate-400 select-none">□ 已掌握</span>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        return `
+          <div class="a4-page">
+            ${headerHtml}
+            <div class="flex-1">${bodyHtml}</div>
+            <div class="text-center text-[10px] text-slate-400 pt-3 mt-auto">
+              拾错本 A4 自动排版 · 第 ${pIdx + 1} / ${totalPages} 页
+            </div>
+          </div>
+        `;
+      });
+
+      if (state.includeAnswers) {
+        const ansHtml = picked.map((q, i) => `
+          <div class="py-2 border-b border-slate-100 text-xs leading-relaxed text-slate-800">
+            <span class="font-bold text-slate-900">${i + 1}. [${q.subject}]</span> ${q.answer || '（未生成参考答案，建议孩子自行订正或开启智能体生成）'}
+          </div>
+        `).join('');
+        htmlPages.push(`
+          <div class="a4-page">
+            <div class="border-b-2 border-slate-900 pb-3 mb-4">
+              <h2 class="text-lg font-bold text-center text-slate-900">参考答案（家长核对页）</h2>
+              <div class="text-center text-[11px] text-slate-500 mt-1">可单独撕下保存，避免孩子做题时看到答案</div>
+            </div>
+            <div class="flex-1">${ansHtml}</div>
+            <div class="text-center text-[10px] text-slate-400 pt-3 mt-auto">
+              拾错本 A4 自动排版 · 第 ${totalPages} / ${totalPages} 页
+            </div>
+          </div>
+        `);
+      }
+
+      container.innerHTML = htmlPages.join('');
+    }
+
+    // ==================== EVENT WIRING ====================
+    document.querySelectorAll('.tab-btn, .m-tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+
+    document.querySelectorAll('.stat-card').forEach(card => {
+      card.addEventListener('click', () => {
+        state.statusFilter = card.dataset.statusFilter;
+        renderLibrary();
+      });
+    });
+
+    document.querySelectorAll('.sf-pill').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.statusFilter = btn.dataset.status;
+        renderLibrary();
+      });
+    });
+
+    document.getElementById('search-input').addEventListener('input', e => {
+      state.search = e.target.value;
+      renderLibrary();
+    });
+
+    document.getElementById('btn-go-snap').addEventListener('click', () => switchTab('snap'));
+    document.getElementById('btn-jump-library').addEventListener('click', () => switchTab('library'));
+
+    // Snap regions
+    document.querySelectorAll('.region-box').forEach(box => {
+      box.addEventListener('click', () => {
+        const key = box.dataset.region;
+        if (state.selectedRegions.has(key)) state.selectedRegions.delete(key);
+        else state.selectedRegions.add(key);
+        renderSnapRegions();
+      });
+    });
+
+    document.getElementById('btn-toggle-all-regions').addEventListener('click', () => {
+      if (state.selectedRegions.size === 3) state.selectedRegions.clear();
+      else ['r1', 'r2', 'r3'].forEach(k => state.selectedRegions.add(k));
+      renderSnapRegions();
+    });
+
+    document.getElementById('btn-run-ocr').addEventListener('click', runOcrSimulation);
+
+    document.getElementById('photo-upload').addEventListener('change', e => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = ev => {
+        document.getElementById('uploaded-photo-thumb').src = ev.target.result;
+        document.getElementById('uploaded-photo-banner').classList.remove('hidden');
+        showToast('照片已加载！勾选题目后可演示极速识别');
+      };
+      reader.readAsDataURL(file);
+    });
+
+    document.getElementById('btn-reset-sample').addEventListener('click', () => {
+      document.getElementById('uploaded-photo-banner').classList.add('hidden');
+      document.getElementById('photo-upload').value = '';
+    });
+
+    // Paper config controls
+    document.getElementById('btn-reshuffle').addEventListener('click', () => {
+      drawRandomPaper();
+      showToast('已从错题池重新随机抽取试卷');
+    });
+
+    document.getElementById('cfg-title').addEventListener('input', e => {
+      state.paperTitle = e.target.value || '错题巩固卷';
+      renderPaperView();
+    });
+
+    document.querySelectorAll('.cfg-status').forEach(cb => {
+      cb.addEventListener('change', () => {
+        if (cb.checked) state.paperStatuses.add(cb.value);
+        else state.paperStatuses.delete(cb.value);
+        drawRandomPaper();
+      });
+    });
+
+    document.getElementById('cfg-count').addEventListener('input', e => {
+      state.paperCount = Number(e.target.value);
+      drawRandomPaper();
+    });
+
+    document.getElementById('cfg-option-layout').addEventListener('change', e => {
+      state.optionLayout = e.target.value;
+      renderPaperView();
+    });
+
+    document.getElementById('cfg-sort-mode').addEventListener('change', e => {
+      state.sortMode = e.target.value;
+      renderPaperView();
+    });
+
+    document.getElementById('cfg-space-style').addEventListener('change', e => {
+      state.spaceStyle = e.target.value;
+      renderPaperView();
+    });
+
+    document.getElementById('cfg-include-answers').addEventListener('change', e => {
+      state.includeAnswers = e.target.checked;
+      renderPaperView();
+    });
+
+    document.getElementById('btn-subj-all').addEventListener('click', () => {
+      state.paperSubjects = new Set(SUBJECTS.map(s => s.id));
+      drawRandomPaper();
+    });
+    document.getElementById('btn-subj-sci').addEventListener('click', () => {
+      state.paperSubjects = new Set(SUBJECTS.filter(s => s.group === 'sci').map(s => s.id));
+      drawRandomPaper();
+    });
+    document.getElementById('btn-subj-art').addEventListener('click', () => {
+      state.paperSubjects = new Set(SUBJECTS.filter(s => s.group === 'art').map(s => s.id));
+      drawRandomPaper();
+    });
+
+    function triggerPrint() {
+      if (state.activeTab !== 'paper') {
+        switchTab('paper');
+        setTimeout(() => window.print(), 200);
+      } else {
+        window.print();
+      }
+    }
+    document.getElementById('btn-export-pdf').addEventListener('click', triggerPrint);
+    document.getElementById('btn-quick-print').addEventListener('click', triggerPrint);
+
+    // Init
+    switchTab('library');
+    renderLibrary();
+    renderSnapRegions();
+  </script>
+</body>
+</html>

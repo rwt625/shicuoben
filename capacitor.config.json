@@ -1,0 +1,9 @@
+{
+  "appId": "com.rwt625.shicuoben",
+  "appName": "拾错本",
+  "webDir": "www",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  }
+}
